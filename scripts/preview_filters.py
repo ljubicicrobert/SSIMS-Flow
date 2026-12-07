@@ -59,7 +59,7 @@ if __name__ == '__main__':
 		if path.exists(save_path_filtered):
 			remove(save_path_filtered)
 		
-		img_list = glob(f'{frames_folder}/*.{ext}')
+		img_list = sorted(glob(f'{frames_folder}/*.{ext}'))
 		num_frames = len(img_list)
 		filters_data = np.loadtxt(results_folder + '/filters_preview.txt', dtype='str', delimiter='/', ndmin=2)
 

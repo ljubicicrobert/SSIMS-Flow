@@ -1,3 +1,11 @@
+SSIMS-Flow v0.7.1.0
+
+Minor:
+- Various bugfixes and optimizations.
+- SDI plot style update.
+
+===============================================================================
+
 SSIMS-Flow v0.7.0.4
 
 Minor:

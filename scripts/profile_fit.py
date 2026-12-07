@@ -39,10 +39,10 @@ def main(cfg, ys, mags):
 		B2 = B - B1
 
 		for i, y in enumerate(_ys):
-			try:
-				arr[i] = pUmax * (1 - ((y - B1)/B1)**2)**pBeta if y < B1 else pUmax * (1 - ((y - B1)/B2)**2)**pBeta 
-			except RuntimeWarning:
-				arr[i] = 0.0
+			base = 1 - ((y - B1)/B1)**2 if y < B1 else 1 - ((y - B1)/B2)**2
+			# Power of a negative base is undefined (would produce NaN), profile is zero outside of the banks.
+			# NaN positions in _ys (values excluded from the fit) are kept as NaN.
+			arr[i] = pUmax * base**pBeta if base > 0 else (np.nan if np.isnan(base) else 0.0)
 
 		return arr
 	
@@ -50,14 +50,14 @@ def main(cfg, ys, mags):
 		section = 'Optical flow'
 
 		Ymin_perc = cfg_get(cfg, section, 'RiverbankStart', int, default=0)
-		Ymax_perc = 100 - cfg_get(cfg, section, 'RiverbankEnd', int, default=0)
+		Ymax_perc = cfg_get(cfg, section, 'RiverbankEnd', int, default=0)
 		
 		chain_max = np.max(ys)
 
 		Ymin = Ymin_perc / 100 * chain_max
 		Ymax = Ymax_perc / 100 * chain_max
 
-		if Ymin >= 100 - Ymax:
+		if Ymin >= Ymax:
 			tag_print('error', 'Riverbank start is greater than or equal to riverbank end!')
 			tag_print('error', 'Check riverbank settings!')
 			exit_message()
@@ -65,7 +65,7 @@ def main(cfg, ys, mags):
 		B = Ymax - Ymin
 
 		Beta = 0.25
-		Umax = 1.00
+		Umax = np.max(mags)
 		Bratio = 0.50
 
 		fit_thr = cfg_get(cfg, section, 'FitThreshold', float, default=0.67)
@@ -102,11 +102,13 @@ def main(cfg, ys, mags):
 		thr_data_mag[mask == False] = np.nan
 
 		result = minimize(mse, (Beta, Umax, Bratio), args=(thr_data_mag,), bounds=bounds, method='L-BFGS-B')
+		opt_success = result.success
 		Beta, Umax, Bratio = result.x
 
 		optimized_mags = generate_profile(Beta, Umax, Bratio, bound_data_ys)
 
 		print()
+		tag_print('info', 'Optimization successful!' if opt_success else 'Optimization failed!')
 		tag_print('info', 'Optimized power-law fit parameters:')
 		tag_print('info', f'    Beta   = {Beta:.3f}')
 		tag_print('info', f'    Umax   = {Umax:.3f}')

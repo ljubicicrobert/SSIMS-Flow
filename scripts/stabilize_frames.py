@@ -24,12 +24,11 @@ try:
 	from os import path, makedirs, remove
 	from feature_tracking import get_gcps_from_image
 	from math import log
-	from glob import glob
 	from class_console_printer import Console_printer, tag_string, tag_print, unix_path
 	from class_progress_bar import Progress_bar
 	from class_logger import time_hms
 	from class_timing import Timer, time_hms
-	from utilities import fresh_folder, cfg_get, exit_message, present_exception_and_exit
+	from utilities import fresh_folder, cfg_get, exit_message, present_exception_and_exit, sorted_glob
 
 	import ctypes
 
@@ -223,10 +222,14 @@ if __name__ == '__main__':
 		gsd = cfg_get(cfg, section, 'GSD', float)
 		gcps_mask = cfg_get(cfg, section, 'FeatureMask', str)
 		pdx = cfg_get(cfg, section, 'PaddX', str)
-		pdy = cfg_get(cfg, section, 'PaddX', str)
+		pdy = cfg_get(cfg, section, 'PaddY', str)
 
-		padd_x = [int(float(x) * gsd) for x in pdx.split('-')]
-		padd_y = [int(float(y) * gsd) for y in pdy.split('-')]
+		padd_x = [int(float(x) * gsd) for x in pdx.split('-')]		# [left, right]
+		padd_y = [int(float(y) * gsd) for y in pdy.split('-')]		# [up, down]
+
+		# Orthorectified frames are flipped vertically after warping (real Y axis points up),
+		# so the padding at the minimal real Y coordinate is the bottom (down) padding
+		padd_y = padd_y[::-1]										# [down, up]
 
 		# Do not change from this point on ---------------------------------------------------------------------------------
 		methods = {0: cv2.estimateAffinePartial2D,
@@ -262,7 +265,7 @@ if __name__ == '__main__':
 			if not path.exists(f):
 				makedirs(f)
 
-		raw_frames_list = glob(f'{frames_folder}/*.{ext_in}')
+		raw_frames_list = sorted_glob(f'{frames_folder}/*.{ext_in}')
 		num_frames = len(raw_frames_list)
 		num_len = int(log(num_frames, 10)) + 1
 		
@@ -272,18 +275,18 @@ if __name__ == '__main__':
 		h, w = img.shape[:2]
 
 		if moving_camera:
-			features_coord = glob(f'{gcp_folder}/*.txt')
-			anchors = np.loadtxt(features_coord[0], dtype='float32', delimiter=' ')
+			features_coord = sorted_glob(f'{gcp_folder}/*.txt')
+			anchors = np.loadtxt(features_coord[0], dtype='float32', delimiter=' ', ndmin=2)
 
 			if gcps_mask == '1':
-				num_features = gcps_mask.count(True)
-				gcps_mask = [1] * num_features
+				gcps_mask = [1] * anchors.shape[0]
 			else:
 				gcps_mask = [int(x) for x in gcps_mask]
-				num_features = gcps_mask.count(True)
-				anchors = np.asarray(compress(anchors, gcps_mask))
+
+			num_features = gcps_mask.count(True)
+			anchors = np.asarray(compress(anchors, gcps_mask))
 		else:
-			anchors = np.array([[0, 0], [h, 0], [h, w], [0, w]], dtype='float32')
+			anchors = np.array([[0, 0], [w, 0], [w, h], [0, h]], dtype='float32')
 			features_coord = np.dstack(anchors * (num_frames - 1))
 		
 		num_avail_gcps = anchors.shape[0]

@@ -18,7 +18,9 @@ Created by Robert Ljubicic.
 
 try:
 	from __init__ import *
-	from os import path
+	from os import path, stat, listdir, remove
+	from hashlib import md5
+	from re import compile as re_compile, IGNORECASE
 	from CPP.dll_import import DLL_Loader
 	from ctypes import c_size_t, c_double
 	from utilities import present_exception_and_exit
@@ -122,7 +124,7 @@ def func(name, image, params):
 
 
 def crop(img, xs, xe, ys, ye):
-	return img[xs: xe, ys: ye, :]
+	return img[int(ys): int(ye), int(xs): int(xe), :]
 
 	
 def negative(img):
@@ -169,7 +171,7 @@ def select_channel(img, channel=1):
 def channel_ratio(img, c1=1, c2=2, limit=2.0):
 	global colorspace
 	
-	divisor = img[:, :, int(c2 - 1)]
+	divisor = img[:, :, int(c2 - 1)].copy()		# Copy, so that the input image is not modified
 	divisor[divisor == 0] = 255
 
 	ratio = img[:, :, int(c1 - 1)].astype('float') / divisor.astype('float')
@@ -324,6 +326,57 @@ def clahe(img, clip=2.0, tile=8):
 	return three_channel(img_clahe)
 
 
+# Background images are cached to disk (in the parent folder of the frames folder) to speed up
+# the creation of filtering workflows in the GUI, where every preview runs in a new process.
+# Cache file name: {median|mean}_{num_frames}_{gray|color}_{input fingerprint}.png
+BACKGROUND_CACHE_PATTERN = re_compile(r'^(median|mean)_\d+_(gray|color)(_(?P<key>[0-9a-f]{10}))?\.(png|jpg|jpeg|bmp|tif|tiff|webp)$', IGNORECASE)
+BACKGROUND_FINGERPRINT_SAMPLES = 20
+
+_background_memo = dict()		# In-process cache of computed backgrounds, avoids reading from disk for every frame
+_fingerprint_memo = dict()		# In-process cache of input fingerprints, stale cache cleanup is done once per input
+
+
+def input_fingerprint(img_list: list) -> str:
+	"""
+	Fingerprint of the input frames, independent of the background removal parameters. Changes if frames are
+	added/removed/renamed, a different folder or subset of frames is used, or frames are rewritten
+	(e.g. re-extracted or re-stabilized), which is detected by sizes and modification times of a sample of frames.
+	"""
+	num_frames = len(img_list)
+	sample_step = max(1, num_frames // BACKGROUND_FINGERPRINT_SAMPLES)
+	sample = set(img_list[::sample_step]) | {img_list[0], img_list[-1]}
+
+	digest = md5()
+	digest.update(f'{num_frames}|{path.abspath(path.dirname(img_list[0]))}'.encode('utf-8'))
+
+	for p in img_list:
+		digest.update(f'|{path.basename(p)}'.encode('utf-8'))
+		if p in sample:
+			st = stat(p)
+			digest.update(f':{st.st_size}:{st.st_mtime_ns}'.encode('utf-8'))
+
+	return digest.hexdigest()[:10]
+
+
+def remove_stale_background_caches(cache_folder: str, key: str):
+	"""
+	Deletes cached background images which were not created from the current input frames,
+	including the cache files from older versions which did not include the input fingerprint.
+	"""
+	try:
+		files = listdir(cache_folder)
+	except OSError:
+		return
+
+	for f in files:
+		match = BACKGROUND_CACHE_PATTERN.match(f)
+		if match and match.group('key') != key:
+			try:
+				remove(path.join(cache_folder, f))
+			except OSError:
+				pass
+
+
 def remove_background(img, num_frames_background, gray=1, use_mean=0, img_list = list(), ext = 'jpg'):
 	num_frames_background = int(num_frames_background)
 	h, w = img.shape[:2]
@@ -332,36 +385,64 @@ def remove_background(img, num_frames_background, gray=1, use_mean=0, img_list =
 		num_frames_background = len(img_list)
 
 	step = len(img_list) // num_frames_background
-	
+
 	prefix = 'median' if not use_mean else 'mean'
 	suffix = 'gray' if gray else 'color'
 
-	img_back_path = f'{path.dirname(img_list[0])}/../{prefix}_{num_frames_background}_{suffix}.{ext}'
+	# Cheap identification of the input for in-process caching, includes modification times
+	# of the first and last frame so that rewritten frames are detected
+	input_id = (len(img_list), img_list[0], img_list[-1], stat(img_list[0]).st_mtime_ns, stat(img_list[-1]).st_mtime_ns)
+	memo_id = input_id + (num_frames_background, gray, use_mean)
 
-	if path.exists(img_back_path):
-		back = cv2.imread(img_back_path)
-		if gray:
-			back = three_channel(cv2.cvtColor(back, cv2.COLOR_RGB2GRAY))
+	if memo_id in _background_memo:
+		back = _background_memo[memo_id]
 	else:
-		stack = np.ndarray([h, w, 3, num_frames_background], dtype='uint8')
+		cache_folder = path.normpath(f'{path.dirname(img_list[0])}/..')
 
-		for i in range(num_frames_background):
-			back = cv2.imread(img_list[i*step])
+		if input_id not in _fingerprint_memo:
+			_fingerprint_memo[input_id] = input_fingerprint(img_list)
+			remove_stale_background_caches(cache_folder, _fingerprint_memo[input_id])
+
+		key = _fingerprint_memo[input_id]
+
+		# Saved as lossless PNG so that cached and freshly computed backgrounds are identical
+		img_back_path = f'{cache_folder}/{prefix}_{num_frames_background}_{suffix}_{key}.png'
+		back = cv2.imread(img_back_path) if path.exists(img_back_path) else None
+
+		if back is not None and back.shape[:2] == (h, w):
 			if gray:
 				back = three_channel(cv2.cvtColor(back, cv2.COLOR_RGB2GRAY))
-			stack[:, :, :, i] = back
-
-		if use_mean:
-			back = np.mean(stack, axis=3)
 		else:
-			back = np.median(stack, axis=3)
-			
-		cv2.imwrite(img_back_path, back)
+			back = compute_background([img_list[i*step] for i in range(num_frames_background)], h, w, gray, use_mean)
+			cv2.imwrite(img_back_path, back)
+
+		_background_memo[memo_id] = back
 
 	if gray:
 		img = convert_img(img, colorspace, 'grayscale')
 
 	return cv2.subtract(img.astype('uint8'), back.astype('uint8'))
+
+
+def compute_background(background_frames: list, h: int, w: int, gray: int, use_mean: int) -> np.ndarray:
+	"""
+	Median (or mean) of the given frames.
+	"""
+	num_frames_background = len(background_frames)
+	stack = np.ndarray([h, w, 3, num_frames_background], dtype='uint8')
+
+	for i, back_path in enumerate(background_frames):
+		back = cv2.imread(back_path)
+		if gray:
+			back = three_channel(cv2.cvtColor(back, cv2.COLOR_RGB2GRAY))
+		stack[:, :, :, i] = back
+
+	if use_mean:
+		back = np.mean(stack, axis=3)
+	else:
+		back = np.median(stack, axis=3)
+
+	return back.astype('uint8')
 
 
 def params_to_list(params: str) -> list:

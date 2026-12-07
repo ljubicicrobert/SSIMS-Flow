@@ -59,7 +59,7 @@ if __name__ == '__main__':
 		ext = cfg_get(cfg, section, 'Extension', str)
 		useOnlySDIFrames = cfg_get(cfg, section, 'UseSDIFramesOnly', int, 0)
 		
-		img_list = glob(f'{frames_folder}/*.{ext}')
+		img_list = sorted(glob(f'{frames_folder}/*.{ext}'))
 
 		if useOnlySDIFrames:
 			try:

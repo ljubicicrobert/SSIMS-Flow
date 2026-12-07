@@ -220,7 +220,7 @@ if __name__ == '__main__':
 
 		initial_roi = x_start - x_end < 0 and y_start - y_end < 0
 
-		img_list = glob(f'{frames_path}/*.{ext}')
+		img_list = sorted(glob(f'{frames_path}/*.{ext}'))
 		num_frames = len(img_list)
 
 		initial_threshold = cfg_get(cfg, 'SDI', 'BinarizationThreshold', float, default=0.8)

@@ -20,9 +20,8 @@ try:
 	from __init__ import *
 	from matplotlib.widgets import Slider
 	from sys import exit
-	from glob import glob
 	from class_console_printer import tag_print, unix_path
-	from utilities import cfg_get, exit_message, present_exception_and_exit
+	from utilities import cfg_get, exit_message, present_exception_and_exit, sorted_glob, pooled_background_extent
 
 	import matplotlib.pyplot as plt
 
@@ -158,13 +157,13 @@ if __name__ == '__main__':
 
 		average_only = cfg_get(cfg, section, 'AverageOnly', int)    # px
 		frames_folder = cfg_get(cfg, section, 'Folder', str)
-		frames_ext = cfg_get(cfg, 'section', 'Extension', str, 'jpg')
-		frames_list = glob(f'{frames_folder}/*.{frames_ext}')
+		frames_ext = cfg_get(cfg, section, 'Extension', str, 'jpg')
+		frames_list = sorted_glob(f'{frames_folder}/*.{frames_ext}')
 		frames_available = len(frames_list) > 0
 
 		if average_only == 0:
-			mag_list = glob(f'{project_folder}/optical_flow/magnitudes/*.txt')
-			dir_list = glob(f'{project_folder}/optical_flow/directions/*.txt')
+			mag_list = sorted_glob(f'{project_folder}/optical_flow/magnitudes/*.txt')
+			dir_list = sorted_glob(f'{project_folder}/optical_flow/directions/*.txt')
 			num_frames = len(mag_list)
 
 			if num_frames == 0:
@@ -249,10 +248,8 @@ if __name__ == '__main__':
 
 		if frames_available:
 			back = cv2.imread(frames_list[0], cv2.COLOR_BGR2RGB)[::-1]
-			padd_x = (back.shape[1] % pooling) / 2 / pooling / scale
-			padd_y = (back.shape[0] % pooling) / 2 / pooling / scale
-
-			extent = (-padd_x, w + padd_x, -padd_y, h + padd_y)
+			# Vectors are drawn at block centers i + 0.5
+			extent = pooled_background_extent(back.shape[0], back.shape[1], scale, pooling, offset=0.5)
 			back_shown = ax.imshow(back, extent=extent, zorder=-2)
 
 		ghost_plot = ax.imshow(mags, zorder=-1, alpha=0)

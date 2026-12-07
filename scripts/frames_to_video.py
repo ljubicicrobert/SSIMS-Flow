@@ -175,7 +175,7 @@ if __name__ == '__main__':
 		video_scale = cfg_get(cfg, section, 'Scale', float, 1.0)
 		scale_interp = interp_methods[cfg_get(cfg, section, 'Interpolation', int, 0)]
 
-		frames_list = glob(f'{frames_folder}/*.{frames_ext}')
+		frames_list = sorted(glob(f'{frames_folder}/*.{frames_ext}'))
 		num_frames = min(len(frames_list), MAX_FRAMES_DEFAULT)
 
 		progress_bar = Progress_bar(total=num_frames, prefix=tag_string('info', 'Writing frame '))

@@ -51,6 +51,58 @@ def present_exception_and_exit(message='An exception has occurred! For more info
 	exit_message()
 
 
+def sorted_glob(pattern):
+	"""
+	Returns a sorted list of paths matching the pattern. glob() itself does not
+	guarantee any ordering (e.g. on FAT/exFAT or network drives).
+	"""
+	return sorted(glob(pattern))
+
+
+def pooled_grid_padding(size, scale, pooling):
+	"""
+	Padding (in scaled pixels) before the first pooling block, as used by
+	spatial_pooling() in CPP/pooling.dll, for an image dimension of [size]
+	original pixels which is resized by [scale] before pooling.
+	"""
+	pooling = int(pooling)
+	return (int(size * scale) % pooling) // 2
+
+
+def pixel_to_pooled_index(x, size, scale, pooling):
+	"""
+	Converts an original image pixel coordinate (pixel centers at integer values)
+	to a fractional index of the pooled field (block centers at integer values).
+	"""
+	padd = pooled_grid_padding(size, scale, pooling)
+	return ((x + 0.5) * scale - padd) / int(pooling) - 0.5
+
+
+def pooled_index_to_pixel(i, size, scale, pooling):
+	"""
+	Inverse of pixel_to_pooled_index().
+	"""
+	padd = pooled_grid_padding(size, scale, pooling)
+	return ((i + 0.5) * int(pooling) + padd) / scale - 0.5
+
+
+def pooled_background_extent(img_h, img_w, scale, pooling, offset=0.0):
+	"""
+	Extent (left, right, bottom, top) for plotting a vertically flipped background frame of size [img_h, img_w]
+	under a pooled field drawn in index coordinates, where block i is centered at i + [offset].
+	"""
+	pooling = int(pooling)
+	padd_x = pooled_grid_padding(img_w, scale, pooling)
+	padd_y = pooled_grid_padding(img_h, scale, pooling)
+
+	left = -padd_x / pooling - 0.5 + offset
+	right = (img_w * scale - padd_x) / pooling - 0.5 + offset
+	bottom = -padd_y / pooling - 0.5 + offset
+	top = (img_h * scale - padd_y) / pooling - 0.5 + offset
+
+	return left, right, bottom, top
+
+
 def fresh_folder(folder_path, ext='*', exclude=list()):
 	if not path.exists(folder_path):
 		makedirs(folder_path)

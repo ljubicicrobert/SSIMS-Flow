@@ -26,9 +26,8 @@ try:
 	from class_console_printer import Console_printer, tag_string, tag_print, unix_path
 	from class_progress_bar import Progress_bar
 	from class_timing import Timer, time_hms
-	from glob import glob
 	from CPP.dll_import import DLL_Loader
-	from utilities import fresh_folder, cfg_get, exit_message, present_exception_and_exit
+	from utilities import fresh_folder, cfg_get, exit_message, present_exception_and_exit, sorted_glob
 
 	import matplotlib.pyplot as plt
 	import ctypes
@@ -352,30 +351,47 @@ def find_gcp(search_area: np.ndarray, kernel: np.ndarray) -> tuple:
 	:return: 				Position (x,y) of the GCP center in the input image.
 	"""
 	
-	padding = kernel.shape[0] // 2
-	ssim_map = np.zeros(search_area.shape)
+	kernel_size = kernel.shape[0]
+	padding = kernel_size // 2
 	search_range = range(padding, search_area.shape[0] - padding)
 
-	for i, j in product(search_range, search_range):
-		subarea = cv2.getRectSubPix(search_area, (k_size, k_size), (i, j))
-		ssim_map[i, j] = fast_ssim(subarea.ravel(), kernel.ravel(), kernel.shape[0], kernel.shape[0], kernel.shape[0], 7, 255)
+	if len(search_range) == 0:
+		return (0, 0), 0
 
-	try:
-		score_max = np.max(ssim_map)
-	except ValueError:
-		score_max = 0
-		x_pix, y_pix = 0, 0
-		
-		return (x_pix, y_pix), score_max
+	# Map is initialized to the lowest possible SSIM so that unevaluated positions are never chosen as the peak
+	ssim_map = np.full(search_area.shape, -1.0)
+
+	for i, j in product(search_range, search_range):
+		subarea = cv2.getRectSubPix(search_area, (kernel_size, kernel_size), (i, j))
+		ssim_map[i, j] = fast_ssim(subarea.ravel(), kernel.ravel(), kernel_size, kernel_size, kernel_size, 7, 255)
 
 	x_pix, y_pix = np.unravel_index(np.argmax(ssim_map), ssim_map.shape)
+	score_max = ssim_map[x_pix, y_pix]
 
 	# To avoid negative or zero numbers in log function, SSIM goes from -1 to 1
 	ssim_map += 2
 
-	# Gaussian 2x3 fit
-	dx = (log(ssim_map[x_pix-1, y_pix]) - log(ssim_map[x_pix+1, y_pix])) / (2*(log(ssim_map[x_pix-1, y_pix]) + log(ssim_map[x_pix+1, y_pix]) - 2*log(ssim_map[x_pix, y_pix])))
-	dy = (log(ssim_map[x_pix, y_pix-1]) - log(ssim_map[x_pix, y_pix+1])) / (2*(log(ssim_map[x_pix, y_pix-1]) + log(ssim_map[x_pix, y_pix+1]) - 2*log(ssim_map[x_pix, y_pix])))
+	def gaussian_peak_offset(left, center, right):
+		"""
+		Subpixel offset of the peak using a Gaussian 3-point fit, 0 if the fit is not possible.
+		"""
+		denom = 2 * (log(left) + log(right) - 2 * log(center))
+		if denom == 0:
+			return 0.0
+		offset = (log(left) - log(right)) / denom
+		# A valid peak cannot be displaced by more than half a pixel
+		return offset if abs(offset) <= 0.5 else 0.0
+
+	# Gaussian 2x3 fit, only if all neighbouring SSIM values were evaluated (peak not at the edge of the search range)
+	if search_range[0] < x_pix < search_range[-1]:
+		dx = gaussian_peak_offset(ssim_map[x_pix-1, y_pix], ssim_map[x_pix, y_pix], ssim_map[x_pix+1, y_pix])
+	else:
+		dx = 0.0
+
+	if search_range[0] < y_pix < search_range[-1]:
+		dy = gaussian_peak_offset(ssim_map[x_pix, y_pix-1], ssim_map[x_pix, y_pix], ssim_map[x_pix, y_pix+1])
+	else:
+		dy = 0.0
 
 	x_sub = x_pix + dx
 	y_sub = y_pix + dy
@@ -434,7 +450,7 @@ if __name__ == '__main__':
 		assert 0 < expand_ssim_thr < 1, \
 			tag_string('error', 'Search area expansion threshold must be in range (0, 1)!')
 
-		raw_frames_list = glob(f'{frames_folder}/*.{ext}')
+		raw_frames_list = sorted_glob(f'{frames_folder}/*.{ext}')
 		num_frames = len(raw_frames_list)
 		numbering_len = int(log(num_frames, 10)) + 1
 
@@ -561,12 +577,11 @@ if __name__ == '__main__':
 							if update_kernels:
 								kernels[j] = cv2.getRectSubPix(img_gray, (k_size, k_size), (real_x, real_y))
 
-							try:
-								cv2.getRectSubPix(img_gray, (search_size, search_size), (real_x, real_y))
-							except SystemError:
-								# print_and_log(
-								# 	tag_string('warning', 'Marker {} lost! Setting coordinates to (0, 0).'.format(j)), printer, logger
-								# )
+							# getRectSubPix() replicates border pixels instead of failing, so check explicitly
+							# whether the feature kernel is still fully inside the frame
+							img_h, img_w = img_gray.shape
+
+							if not (k_span <= real_x < img_w - k_span and k_span <= real_y < img_h - k_span):
 								logger.log(tag_string('warning', f'Marker {j} lost! Setting coordinates to (0, 0).'))
 
 								markers[j] = [0, 0]

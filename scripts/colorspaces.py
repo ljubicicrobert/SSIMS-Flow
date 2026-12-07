@@ -159,7 +159,7 @@ if __name__ == '__main__':
 		parser.add_argument('--ext', type=str, help='Path to image file')
 		args = parser.parse_args()
 
-		frames_list = glob(f'{args.folder}/*.{args.ext}')
+		frames_list = sorted(glob(f'{args.folder}/*.{args.ext}'))
 		num_frames = len(frames_list)
 		first_frame = cv2.imread(frames_list[0], 0)
 

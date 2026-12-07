@@ -23,11 +23,10 @@ try:
 	from class_progress_bar import Progress_bar
 	from class_logger import time_hms
 	from class_timing import Timer, time_hms
-	from utilities import fresh_folder, cfg_get, exit_message, present_exception_and_exit
+	from utilities import fresh_folder, cfg_get, exit_message, present_exception_and_exit, sorted_glob
 	from skimage import measure
 	from scipy.io import savemat
 	from scipy.ndimage import label
-	from glob import glob
 	from warnings import filterwarnings
 
 	import matplotlib.pyplot as plt
@@ -41,10 +40,15 @@ except Exception as ex:
 
 
 def custom_medfilt(signal, window_size):
+    # Window must be odd to be centered on each sample
+    if window_size % 2 == 0:
+        window_size += 1
+
     signal_length = len(signal)
     filtered_signal = np.zeros(signal_length)
     pad_width = window_size // 2
-    padded_signal = np.pad(signal, (pad_width, pad_width), mode='constant')
+    # Pad by repeating the edge values, zero padding would bias the first/last frames towards low SDI
+    padded_signal = np.pad(signal, (pad_width, pad_width), mode='edge')
 
     for i in range(signal_length):
         filtered_signal[i] = np.median(padded_signal[i: window_size + i])
@@ -194,15 +198,18 @@ if __name__ == '__main__':
 		frame_window_threshold = cfg_get(cfg, 'SDI', 'FrameWindowThreshold', int, default=10)
 		block_size = cfg_get(cfg, 'SDI', 'BlockSize', int, default=30)
 		sequence_min_length = cfg_get(cfg, 'SDI', 'SequenceMinLength', int, default=20)
-		max_tracer_area = cfg_get(cfg, 'SDI', 'MaxArea', int, default=1)
-		min_tracer_area = cfg_get(cfg, 'SDI', 'MinArea', int, default=14000)
+		max_tracer_area = cfg_get(cfg, 'SDI', 'MaxArea', int, default=14000)
+		min_tracer_area = cfg_get(cfg, 'SDI', 'MinArea', int, default=1)
 
-		if abs(Xstart - Xend + 1) < block_size or abs(Ystart - Yend + 1) < block_size:
+		roi_size_x = abs(Xend - Xstart) + 1
+		roi_size_y = abs(Yend - Ystart) + 1
+
+		if roi_size_x < block_size or roi_size_y < block_size:
 			MessageBox = ctypes.windll.user32.MessageBoxW
 
 			response = MessageBox(None, f'Block size is larger than the ROI in one of the directions!\n' +
-										f'ROI size in X direction = {Xstart - Xend + 1} px\n' +
-										f'ROI size in Y direction = {Ystart - Yend + 1} px\n' +
+										f'ROI size in X direction = {roi_size_x} px\n' +
+										f'ROI size in Y direction = {roi_size_y} px\n' +
 										f'Block size = {block_size} px',
 										 'Block size error', 16)
 
@@ -217,7 +224,7 @@ if __name__ == '__main__':
 		tag_print('info', f'Max. tracer area = {max_tracer_area}')
 		print()
 
-		img_list = glob(f'{frames_folder}/*.{ext}')
+		img_list = sorted_glob(f'{frames_folder}/*.{ext}')
 		roi = np.array([[Xstart, Ystart], [Xend, Yend]])
 
 		fresh_folder(results_folder)
@@ -241,20 +248,29 @@ if __name__ == '__main__':
 
 		SDI_analysis = []
 
-		for label in np.unique(labeled_binary_filtered_SDI):
-			if label == 0: 
+		for region_label in np.unique(labeled_binary_filtered_SDI):
+			if region_label == 0:
 				continue
 
-			mask = labeled_binary_filtered_SDI == label
+			mask = labeled_binary_filtered_SDI == region_label
 			area = np.nansum(mask)
 			pixel_values = binary_filtered_SDI[mask]
-			SDI_analysis.append({'Label': label, 'Area': area, 'PixelValues': pixel_values})
+			SDI_analysis.append({'Label': region_label, 'Area': area, 'PixelValues': pixel_values})
 
 		number_of_frames_in_window = []
 
 		for region in SDI_analysis:
 			num_frames = region['Area']
 			number_of_frames_in_window.append(num_frames)
+
+		if not number_of_frames_in_window:
+			# No frame has filtered SDI below the mean (e.g. constant or invalid SDI), use all frames
+			print()
+			tag_print('warning', 'No candidate frame window found, filtered SDI is not below the mean SDI in any frame!')
+			tag_print('warning', 'Using all frames as the optimal frame window.')
+
+			labeled_binary_filtered_SDI = np.ones(len(SDI), dtype=int)
+			number_of_frames_in_window = [len(SDI)]
 
 		candidate_by_min_length = [i for i, nf in enumerate(number_of_frames_in_window) if nf >= sequence_min_length]
 		max_candidate_by_min_length = np.max(number_of_frames_in_window)
@@ -268,7 +284,7 @@ if __name__ == '__main__':
 
 		if num_candidates_by_min_length > 1:
 			longest_candidate_window = np.argmax(number_of_frames_in_window)
-			candidates_by_window_threshold = [i for i in candidate_by_min_length if number_of_frames_in_window[i] > (number_of_frames_in_window[longest_candidate_window] - frame_window_threshold)]
+			candidates_by_window_threshold = [i for i in candidate_by_min_length if i == longest_candidate_window or number_of_frames_in_window[i] > (number_of_frames_in_window[longest_candidate_window] - frame_window_threshold)]
 			num_candidates_by_window_threshold = len(candidates_by_window_threshold)
 
 			print()
@@ -316,7 +332,7 @@ if __name__ == '__main__':
 			file.write(f'{optimal_start_frame}\n')
 			file.write(f'{optimal_end_frame}')
 
-		fig, ax = plt.subplots(nrows=2, figsize=(12, 8), sharex=True)
+		fig, ax = plt.subplots(nrows=2, figsize=(12, 8), sharex=True, gridspec_kw={'height_ratios': [3, 1]})
 
 		ax[0].plot(SDI, label='SDI')
 		ax[0].plot(filtered_SDI, '-r', label='Filtered SDI')
@@ -334,12 +350,19 @@ if __name__ == '__main__':
 		ax[1].fill_between(range(optimal_start_frame, optimal_end_frame + 1), 1, color=[0.9290, 0.6940, 0.1250])
 
 		try:
+			ax[1].set_yticks([0, 1], labels=['No', 'Yes'])
+		except Exception:
+			ax[1].set_yticks([0, 1])
+			ax[1].set_yticklabels(['No', 'Yes'])
+
+		try:
 			mng = plt.get_current_fig_manager()
 			mng.window.state('zoomed')
-			mng.set_window_title('Inspect frames')
+			mng.set_window_title('SDI estimation results')
 		except Exception:
 			pass
 
+		plt.suptitle(f'Mean values in the ROI: Density = {mean_density:.2e} ppp, Dispersion = {mean_nu:.2f}, SDI = {mean_SDI:.2f}')
 		plt.tight_layout()
 		plt.savefig(f'{results_folder}/SDI_results.png')
 		plt.show()

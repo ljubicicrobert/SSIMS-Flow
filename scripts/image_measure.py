@@ -68,7 +68,7 @@ def update_riverbank_end(val):
 	riverbank_end[0] = val * dx + xs[0]
 	riverbank_end[1] = val * dy + ys[0]
 
-	sl_ax_riverbank_end.ax.texts[-1].set_text(100 - val)
+	sl_ax_riverbank_end.ax.texts[-1].set_text(val)
 	riverbank_end_ax.set_offsets(riverbank_end)
 	return
 
@@ -176,7 +176,7 @@ def select_profile(event):
 
 			if get_profile:
 				cfg[section]['RiverbankStart'] = f'{min(sl_ax_riverbank_start.val, 100 - sl_ax_riverbank_end.val)}'
-				cfg[section]['RiverbankEnd'] = f'{max(sl_ax_riverbank_start.val, 100 - sl_ax_riverbank_end.val)}'
+				cfg[section]['RiverbankEnd'] = f'{max(sl_ax_riverbank_start.val, sl_ax_riverbank_end.val)}'
 
 			with open(args.cfg, 'w', encoding='utf-8-sig') as configfile:
 				cfg.write(configfile)
@@ -235,7 +235,7 @@ if __name__ == '__main__':
 		if path.isfile(img_path):
 			img = cv2.imread(img_path)
 		elif path.isdir(img_path):
-			images = glob(f'{img_path}/*.{ext}')
+			images = sorted(glob(f'{img_path}/*.{ext}'))
 			img = cv2.imread(images[0])
 		else:
 			raise ValueError('The path argument [--img_path] does not seem to correspond to an image or folder with images, or could be missing!')

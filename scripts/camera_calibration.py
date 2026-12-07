@@ -65,7 +65,7 @@ if __name__ == '__main__':
 
 		fig, ax = plt.subplots()
 
-		images = glob(f'{frames_folder}/*.{extension}')
+		images = sorted(glob(f'{frames_folder}/*.{extension}'))
 		image_names = [path.basename(x) for x in images]
 		good_image_names = []
 		num_images = len(images)

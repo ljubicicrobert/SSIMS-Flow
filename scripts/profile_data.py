@@ -23,9 +23,7 @@ try:
 	from scipy.ndimage import map_coordinates
 	from scipy.signal import medfilt
 	from math import atan2
-	from utilities import cfg_get, exit_message, present_exception_and_exit
-	from glob import glob
-	from optical_flow import nan_locate
+	from utilities import cfg_get, exit_message, present_exception_and_exit, sorted_glob, pixel_to_pooled_index
 	from profile_fit import main as profile_fit_main
 
 except Exception as ex:
@@ -75,6 +73,54 @@ table_data_header_str = str(',').join(table_data_header)
 table_data_fmt_str = str(',').join(table_data_fmt)
 
 
+def fill_nans_along_axis(field: np.ndarray, axis: int) -> np.ndarray:
+	"""
+	Linearly interpolates NaN values separately in each line of a 2D field along the given axis,
+	so that values are never interpolated across the edges of the field. Lines with no valid
+	values are left unchanged.
+	"""
+	field = field.copy()
+	lines = field if axis == 1 else field.T		# Views, edits propagate to field
+
+	for line in lines:
+		nans = np.isnan(line)
+		if nans.any() and not nans.all():
+			idx = np.arange(line.size)
+			line[nans] = np.interp(idx[nans], idx[~nans], line[~nans])
+
+	return field
+
+
+def fill_nans(field: np.ndarray, axis: int) -> np.ndarray:
+	"""
+	Fills NaNs along the primary axis first, then along the other axis for lines which had no valid values.
+	"""
+	field = fill_nans_along_axis(field, axis)
+	return fill_nans_along_axis(field, 1 - axis)
+
+
+def fill_nans_angle(angles: np.ndarray, axis: int) -> np.ndarray:
+	"""
+	Fills NaNs in a field of angles [deg] by interpolating unit vector components,
+	which avoids errors when interpolating across the 0/360 deg boundary.
+	"""
+	rad = np.radians(angles)
+	cos = fill_nans(np.cos(rad), axis)
+	sin = fill_nans(np.sin(rad), axis)
+	return np.degrees(np.arctan2(sin, cos)) % 360
+
+
+def medfilt_angle(angles: np.ndarray, kernel_size) -> np.ndarray:
+	"""
+	Median filter for a field of angles [deg], applied on unit vector components
+	to avoid errors when filtering across the 0/360 deg boundary.
+	"""
+	rad = np.radians(angles)
+	cos = medfilt(np.cos(rad), kernel_size)
+	sin = medfilt(np.sin(rad), kernel_size)
+	return np.degrees(np.arctan2(sin, cos)) % 360
+
+
 def main(cfg_path=None, quiet=0):
 	try:
 		try:
@@ -108,7 +154,7 @@ def main(cfg_path=None, quiet=0):
 
 		frames_folder = unix_path(cfg_get(cfg, section, 'Folder', str))
 		frames_ext = cfg_get(cfg, section, 'Extension', str, 'jpg')
-		frames_list = glob(f'{frames_folder}/*.{frames_ext}')
+		frames_list = sorted_glob(f'{frames_folder}/*.{frames_ext}')
 
 		img = cv2.imread(frames_list[0], 0)
 		h, w = img.shape
@@ -132,19 +178,18 @@ def main(cfg_path=None, quiet=0):
 		field_raw_angle = np.loadtxt(f'{input_folder}/angle_mean.txt')
 
 		angle_main = cfg_get(cfg, section, 'AngleMain', float)
-		nans, x = nan_locate(field_raw_angle)
-		try:
-			if 315 <= angle_main <= 360 or \
-				 0 <= angle_main <= 45 or \
-			   135 <= angle_main <= 225:
-				field_raw_angle[nans] = np.interp(x(nans), x(~nans), field_raw_angle[~nans], period=360)
-			else:
-				field_raw_angle[nans] = np.interp(x(nans.T), x(~nans.T), field_raw_angle[~nans].T, period=360).T
-		except ValueError:
-			pass
 
-		nans, x = nan_locate(field_raw_mag)
-		field_raw_mag[nans] = np.interp(x(nans), x(~nans), field_raw_mag[~nans])
+		# Interpolate missing values along the main flow direction: along rows for mostly
+		# horizontal flow, along columns for mostly vertical flow
+		if 315 <= angle_main <= 360 or \
+			 0 <= angle_main <= 45 or \
+		   135 <= angle_main <= 225:
+			interp_axis = 1
+		else:
+			interp_axis = 0
+
+		field_raw_angle = fill_nans_angle(field_raw_angle, interp_axis)
+		field_raw_mag = fill_nans(field_raw_mag, interp_axis)
 
 		frames_step = cfg_get(cfg, 'Frames', 'Step', float, 1.0)
 		optical_flow_step = cfg_get(cfg, section, 'Step', float)
@@ -156,17 +201,14 @@ def main(cfg_path=None, quiet=0):
 
 		if gsd_units != 'px/m':
 			gsd = 1/gsd
-		pooling = cfg_get(cfg, section, 'Pooling', float)
+		pooling = cfg_get(cfg, section, 'Pooling', int)
 		gsd_pooled = gsd / pooling  				# blocks/m, 1/m
-
-		padd_x = w % pooling // 2
-		padd_y = h % pooling // 2
 
 		v_ratio = fps / gsd / (frames_step * optical_flow_step) / scale         	# (frame*m) / (s*px)
 		field_raw_mag *= v_ratio					# px/frame * ((frame*m) / (s*px)) = m/s
 
 		field_median_mag = medfilt(field_raw_mag, [3, 3])
-		field_median_angle = medfilt(field_raw_angle, [3, 3])
+		field_median_angle = medfilt_angle(field_raw_angle, [3, 3])
 
 		field_raw_us, field_raw_vs = cv2.polarToCart(field_raw_mag, field_raw_angle, angleInDegrees=True)
 		field_median_us, field_median_vs = cv2.polarToCart(field_median_mag, field_median_angle, angleInDegrees=True)
@@ -177,10 +219,11 @@ def main(cfg_path=None, quiet=0):
 		x_start, y_start = [float(x) for x in chain_start.replace(' ', '').split(',')[:2]]
 		x_end, y_end = [float(x) for x in chain_end.replace(' ', '').split(',')[:2]]
 
-		x_start = (x_start - padd_x) / pooling * scale
-		x_end = (x_end - padd_x) / pooling * scale
-		y_start = (y_start - padd_y) / pooling * scale
-		y_end = (y_end - padd_y) / pooling * scale
+		# Convert from frame pixel coordinates to (fractional) indices of the pooled fields
+		x_start = pixel_to_pooled_index(x_start, w, scale, pooling)
+		x_end = pixel_to_pooled_index(x_end, w, scale, pooling)
+		y_start = pixel_to_pooled_index(y_start, h, scale, pooling)
+		y_end = pixel_to_pooled_index(y_end, h, scale, pooling)
 
 		count = cfg_get(cfg, section, 'ChainCount', int)
 		order = 3
@@ -218,7 +261,7 @@ def main(cfg_path=None, quiet=0):
 		line_raw_mag_corr = line_corr * line_raw_mag
 		line_median_mag_corr = line_corr * line_median_mag
 
-		line_fitted_mag, beta, Umax, Bratio = profile_fit_main(cfg, chainage_pooled, line_median_mag if magnitudes_fit_from == 1 else line_raw_mag)
+		line_fitted_mag, beta, Umax, Bratio = profile_fit_main(cfg, chainage_pooled, line_median_mag_corr if magnitudes_fit_from == 1 else line_raw_mag_corr)
 
 		table_data = np.vstack([
 			chainage_pooled,

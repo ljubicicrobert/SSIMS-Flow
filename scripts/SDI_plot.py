@@ -64,7 +64,7 @@ if __name__ == '__main__':
 		binary_filtered_SDI = filtered_SDI < mean_SDI
 		labeled_binary_filtered_SDI, num_regions = label(binary_filtered_SDI)
 
-		fig, ax = plt.subplots(nrows=2, sharex=True)
+		fig, ax = plt.subplots(nrows=2, sharex=True, gridspec_kw={'height_ratios': [3, 1]})
 
 		ax[0].plot(SDI, label='SDI')
 		ax[0].plot(filtered_SDI, '-r', label='Filtered SDI')
@@ -80,11 +80,17 @@ if __name__ == '__main__':
 		ax[1].set_ylabel('Candidate frame')
 		ax[1].set_xlim(0, len(SDI))
 		ax[1].fill_between(range(optimal_start_frame, optimal_end_frame + 1), 1, color=[0.9290, 0.6940, 0.1250])
+		
+		try:
+			ax[1].set_yticks([0, 1], labels=['No', 'Yes'])
+		except Exception:
+			ax[1].set_yticks([0, 1])
+			ax[1].set_yticklabels(['No', 'Yes'])
 
 		try:
 			mng = plt.get_current_fig_manager()
 			mng.window.state('zoomed')
-			mng.set_window_title('Inspect frames')
+			mng.set_window_title('SDI estimation results')
 		except Exception:
 			pass
 

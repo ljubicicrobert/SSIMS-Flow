@@ -21,7 +21,6 @@ try:
 	from __init__ import *
 	from os import path
 	from math import log10, floor
-	from glob import glob
 	from class_console_printer import Console_printer, tag_string, tag_print, unix_path
 	from class_progress_bar import Progress_bar
 	from class_timing import Timer, time_hms
@@ -29,7 +28,7 @@ try:
 	from ctypes import c_int, c_double, c_size_t
 	from warnings import catch_warnings, simplefilter
 	from vel_ratio import vel_ratio, L1
-	from utilities import fresh_folder, cfg_get, exit_message, present_exception_and_exit
+	from utilities import fresh_folder, cfg_get, exit_message, present_exception_and_exit, sorted_glob, pooled_index_to_pixel
 
 	import matplotlib.pyplot as plt
 	import ctypes
@@ -114,7 +113,7 @@ if __name__ == '__main__':
 		fresh_folder(results_folder + '/V')
 		fresh_folder(results_folder + '/diagnostics')
 		
-		img_list = glob(f'{frames_folder}/*.{ext}')
+		img_list = sorted_glob(f'{frames_folder}/*.{ext}')
 
 		if useOnlySDIFrames:
 			try:
@@ -145,7 +144,7 @@ if __name__ == '__main__':
 			paths_frame_B = img_list[velocity_step:]
 		elif pairing == 2:
 			paths_frame_B = img_list[velocity_step::velocity_step]
-			paths_frame_A = img_list[0] * len(paths_frame_B)
+			paths_frame_A = [img_list[0]] * len(paths_frame_B)
 		
 		indices_frame_A = [img_list.index(x) for x in paths_frame_A]
 		indices_frame_B = [img_list.index(x) for x in paths_frame_B]
@@ -155,6 +154,7 @@ if __name__ == '__main__':
 
 		frame_A = cv2.imread(paths_frame_A[0], 0)
 		h, w = frame_A.shape
+		h_orig, w_orig = h, w
 
 		farneback_pyr_scale = 0.5
 		farneback_pyr_levels = 3
@@ -404,19 +404,10 @@ if __name__ == '__main__':
 			angle_mean += angle_upper
 			angle_mean = np.where(angle_mean >= 360, angle_mean - 360, angle_mean)
 
-		pooling_scaled = pooling / scale
-
-		padd_Y = h % pooling_scaled / 2
-		padd_X = w % pooling_scaled / 2
-
-		h_net = h - 2 * padd_Y
-		w_net = w - 2 * padd_X
-
-		ny = int(h_net / pooling_scaled)
-		nx = int(w_net / pooling_scaled)
-
-		xs, ys = np.meshgrid([padd_X + pooling_scaled * (x + 0.5) for x in range(nx)],
-							 [padd_Y + pooling_scaled * (y + 0.5) for y in range(ny)])
+		# Centers of the pooled blocks in original (unscaled) frame pixel coordinates,
+		# must match the block layout used by spatial_pooling() and the shape of the result arrays
+		xs, ys = np.meshgrid(pooled_index_to_pixel(np.arange(mag_mean.shape[1]), w_orig, scale, pooling),
+							 pooled_index_to_pixel(np.arange(mag_mean.shape[0]), h_orig, scale, pooling))
 
 		np.savetxt(f'{results_folder}/diagnostics/T1.txt', T1_array, fmt='%.3f')
 		np.savetxt(f'{results_folder}/diagnostics/T2.txt', T2_array, fmt='%.3f')

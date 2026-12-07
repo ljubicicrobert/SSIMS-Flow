@@ -92,7 +92,7 @@ if __name__ == '__main__':
 			tag_print('error', 'No frame extension provided!')
 			exit_message()
 
-		frames_list = glob(f'{frames_folder}/*.{ext}')
+		frames_list = sorted(glob(f'{frames_folder}/*.{ext}'))
 		num_frames = len(frames_list)
 
 		if num_frames == 0:
